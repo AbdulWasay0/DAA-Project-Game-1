@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Fibonacci Performance Bounce</title>
+    <!-- Load Tailwind CSS for styling the UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Three.js for 3D graphics -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            margin: 0;
+            overflow: hidden;
+            display: flex;
+            background-color: #0d1117;
+        }
+        #info-panel {
+            z-index: 10;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- UI Panel (Sidebar) -->
+    <div id="info-panel" class="w-full md:w-80 p-6 bg-gray-800 text-white shadow-2xl flex flex-col justify-between">
+        <div>
+            <h1 class="text-3xl font-extrabold mb-4 text-green-400">Algorithmic Bounce</h1>
+            <p class="text-sm mb-6 text-gray-400">
+                The sphere's bounce is controlled by a Fibonacci calculation. A slow algorithm will block the main thread and cause visible lag. <span class="font-bold text-yellow-300">Click and drag the 3D scene to orbit the camera!</span>
+            </p>
+
+            <!-- Mode Selection -->
+            <div class="mb-6">
+                <h2 class="text-xl font-semibold mb-3">Select Mode:</h2>
+                <div class="space-y-3">
+                    <button id="mode-naive-btn"
+                            class="w-full py-3 px-4 rounded-lg font-bold transition-all mode-btn bg-red-600 hover:bg-red-700 shadow-md shadow-red-500/50"
+                            data-mode="naive">
+                        1. Naive Recursion (O(&phi;ⁿ)) - SLOW 🐌
+                    </button>
+                    <button id="mode-fast-btn"
+                            class="w-full py-3 px-4 rounded-lg font-bold transition-all mode-btn bg-green-600 hover:bg-green-700 shadow-md shadow-green-500/50"
+                            data-mode="fast">
+                        2. Fast Doubling (O(log n)) - FAST 🚀
+                    </button>
+                </div>
+            </div>
+
+            <!-- Status Display -->
+            <div class="mt-8 p-4 rounded-xl border border-gray-700 bg-gray-700 space-y-3">
+                <div class="flex justify-between items-center">
+                    <span class="text-gray-400">Current Algorithm:</span>
+                    <span id="current-alg" class="font-bold text-lg text-yellow-300">Fast Doubling</span>
+                </div>
+                <div class="flex justify-between items-center">
+                    <span class="text-gray-400">Fibonacci N:</span>
+                    <span id="fib-n-display" class="font-bold text-lg text-yellow-300">1,000,000</span>
+                </div>
+                <div class="flex justify-between items-center">
+                    <span class="text-gray-400">Lag on Last Bounce:</span>
+                    <span id="lag-display" class="font-bold text-xl text-red-400">0.000s</span>
+                </div>
+                <div class="flex justify-between items-center">
+                    <span class="text-gray-400">Result (last 5 digits):</span>
+                    <span id="result-display" class="font-bold text-lg text-yellow-300">---</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Three.js Canvas will fill the remaining space -->
+    <div id="three-container" class="flex-grow"></div>
+
+    <script>
+        // --- FIBONACCI ALGORITHMS (Translated to JavaScript) ---
+
+        // Config constants
+        // Naive is set low to prevent stack overflow while maximizing lag time (~0.5s-2s)
+        const FIB_NAIVE_N = 40;
+        // Fast is set high to prove logarithmic efficiency (requires BigInt)
+        const FIB_FAST_N = 1000000;
+
+        /**
+         * @function fibNaiveRecursion
+         * Naive recursive implementation. Time Complexity: O(phi^n).
+         * Uses regular numbers, which is sufficient for n=40.
+         */
+        function fibNaiveRecursion(n) {
+            if (n === 0) return 1;
+            if (n === 1) return 1;
+            return fibNaiveRecursion(n - 1) + fibNaiveRecursion(n - 2);
+        }
+
+        /**
+         * @function fibFastDoublingPair
+         * Fast Doubling method to calculate Fibonacci numbers. Time Complexity: O(log n).
+         * NOTE: Uses BigInt (suffix 'n') to handle the large numbers F(1,000,000).
+         */
+        function fibFastDoublingPair(n) {
+            // Base case (F(0), F(1)) = (1, 1)
+            if (n === 0n) return [1n, 1n];
+
+            let k = n / 2n;
+            let [a, b] = fibFastDoublingPair(k); // a = F(k), b = F(k+1)
+
+            // F(2k) = F(k) * (2*F(k+1) - F(k))
+            let c = a * (2n * b - a);
+            // F(2k+1) = F(k)^2 + F(k+1)^2
+            let d = a * a + b * b;
+
+            if (n % 2n === 0n) {
+                return [c, d]; // [F(2k), F(2k+1)]
+            } else {
+                return [d, c + d]; // [F(2k+1), F(2k+2)]
+            }
+        }
+
+        /**
+         * @function fibFastDoubling
+         * Wrapper function for fibFastDoublingPair.
+         */
+        function fibFastDoubling(n) {
+            // Start the recursion with BigInt
+            const [fn, _] = fibFastDoublingPair(BigInt(n));
+            return fn;
+        }
+
+
+        // --- THREE.JS 3D SETUP ---
+
+        let scene, camera, renderer, sphere, light;
+        let targetHeight = 0;
+        const GRAVITY = -0.1; // Simulated gravity effect
+
+        // Game State
+        let currentMode = 'fast';
+        let fibN = FIB_FAST_N;
+        let fibAlgorithm = fibFastDoubling;
+        let nextBounceTime = 0;
+        let bounceCounter = 0;
+        let lastLagTime = 0;
+        const BOUNCE_INTERVAL = 1.0; // Seconds between bounce calculations
+
+        // UI Elements
+        const currentAlgDisplay = document.getElementById('current-alg');
+        const fibNDisplay = document.getElementById('fib-n-display');
+        const lagDisplay = document.getElementById('lag-display');
+        const resultDisplay = document.getElementById('result-display');
+        const modeButtons = document.querySelectorAll('.mode-btn');
+        const container = document.getElementById('three-container');
+
+        // Variables for Camera Control
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+        const rotationSpeed = 0.005;
+
+        function onMouseDown(e) {
+            isDragging = true;
+            previousMousePosition = { x: e.clientX, y: e.clientY };
+        }
+
+        function onMouseUp(e) {
+            isDragging = false;
+        }
+
+        function onMouseMove(e) {
+            if (!isDragging) return;
+
+            const deltaX = e.clientX - previousMousePosition.x;
+            const deltaY = e.clientY - previousMousePosition.y;
+
+            // Rotate camera around the Y axis (vertical rotation around the center)
+            const rotationMatrixY = new THREE.Matrix4().makeRotationY(deltaX * rotationSpeed);
+            camera.applyMatrix4(rotationMatrixY);
+
+            // Re-point the camera at the center (0, 0, 0)
+            camera.lookAt(0, 0, 0);
+
+            previousMousePosition = { x: e.clientX, y: e.clientY };
+        }
+
+        function init3D() {
+            // 1. Scene
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a2e); // Dark space-like color
+
+            // 2. Camera
+            camera = new THREE.PerspectiveCamera(75, container.clientWidth / container.clientHeight, 0.1, 1000);
+            camera.position.set(0, 3, 5);
+            camera.lookAt(0, 0, 0);
+
+            // 3. Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            container.appendChild(renderer.domElement);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+            // 4. Lighting
+            light = new THREE.AmbientLight(0x404040, 5); // soft white light
+            scene.add(light);
+
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 2);
+            directionalLight.position.set(5, 10, 7.5);
+            directionalLight.castShadow = true;
+            directionalLight.shadow.mapSize.width = 1024;
+            directionalLight.shadow.mapSize.height = 1024;
+            directionalLight.shadow.camera.near = 0.5;
+            directionalLight.shadow.camera.far = 50;
+            directionalLight.shadow.camera.left = -10;
+            directionalLight.shadow.camera.right = 10;
+            directionalLight.shadow.camera.top = 10;
+            directionalLight.shadow.camera.bottom = -10;
+            scene.add(directionalLight);
+
+            // 5. Ground Plane and Grid
+            // Add a grid helper for the 'grid' look
+            const gridHelper = new THREE.GridHelper(20, 20, 0x444444, 0x555555);
+            gridHelper.position.y = 0.01; // Lift slightly above the plane
+            scene.add(gridHelper);
+
+            // Add a simple ground mesh for shadow receiving
+            const planeGeometry = new THREE.PlaneGeometry(20, 20);
+            const planeMaterial = new THREE.MeshPhongMaterial({ color: 0x111122, side: THREE.DoubleSide });
+            const plane = new THREE.Mesh(planeGeometry, planeMaterial);
+            plane.rotation.x = Math.PI / 2;
+            plane.position.y = 0;
+            plane.receiveShadow = true;
+            scene.add(plane);
+
+            // 6. Bouncing Sphere (The 'Game Ball')
+            const geometry = new THREE.SphereGeometry(1, 32, 32);
+            const material = new THREE.MeshPhongMaterial({ color: 0x00ccff, emissive: 0x003344 });
+            sphere = new THREE.Mesh(geometry, material);
+            sphere.position.y = 1; // Start above ground
+            sphere.castShadow = true;
+            scene.add(sphere);
+
+            // 7. Event Listener for resizing
+            window.addEventListener('resize', onWindowResize, false);
+
+            // 8. Add Mouse Interaction listeners for camera control
+            container.addEventListener('mousedown', onMouseDown, false);
+            container.addEventListener('mouseup', onMouseUp, false);
+            container.addEventListener('mousemove', onMouseMove, false);
+
+            // Start the main loop
+            animate();
+        }
+
+        function onWindowResize() {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        function updateStateDisplay() {
+            currentAlgDisplay.textContent = currentMode === 'naive' ? 'Naive Recursion' : 'Fast Doubling';
+            fibNDisplay.textContent = fibN.toLocaleString();
+
+            const lagColor = lastLagTime > 0.01 ? 'text-red-400' : 'text-green-400';
+            lagDisplay.className = `font-bold text-xl ${lagColor}`;
+            lagDisplay.textContent = `${lastLagTime.toFixed(4)}s`;
+
+            // Update button styles to show current selection
+            modeButtons.forEach(btn => {
+                if (btn.dataset.mode === currentMode) {
+                    btn.classList.add('ring-4', 'ring-yellow-300/50');
+                } else {
+                    btn.classList.remove('ring-4', 'ring-yellow-300/50');
+                }
+            });
+
+            // Update sphere color based on mode
+            if (currentMode === 'naive') {
+                sphere.material.color.setHex(0xFF0000); // Red for slow/lag
+                // Emissive color is controlled by the bounce flash, so don't reset here
+            } else {
+                sphere.material.color.setHex(0x00ccff); // Blue for fast/smooth
+                // Emissive color is controlled by the bounce flash, so don't reset here
+            }
+        }
+
+        function setMode(mode) {
+            currentMode = mode;
+            bounceCounter = 0; // Reset counter for new mode
+            nextBounceTime = performance.now() + BOUNCE_INTERVAL * 1000;
+            lastLagTime = 0; // Reset lag display
+
+            if (mode === 'naive') {
+                fibN = FIB_NAIVE_N;
+                fibAlgorithm = fibNaiveRecursion;
+            } else {
+                fibN = FIB_FAST_N;
+                fibAlgorithm = fibFastDoubling;
+            }
+            // Ensure the sphere's base emissive color is set
+            sphere.material.emissive.setHex(currentMode === 'naive' ? 0x330000 : 0x003344);
+            updateStateDisplay();
+        }
+
+        function handleBounceEvent() {
+            // 1. Mark start time before calculation
+            const startTime = performance.now();
+
+            // 2. RUN THE FIBONACCI CALCULATION SYNCHRONOUSLY (causes LAG)
+            let fibResult;
+            try {
+                fibResult = fibAlgorithm(fibN);
+            } catch (e) {
+                console.error("Fibonacci calculation failed:", e);
+                fibResult = "Error";
+            }
+
+            // 3. Mark end time after calculation
+            const endTime = performance.now();
+            
+            // 4. Calculate Lag (actual time spent calculating)
+            lastLagTime = (endTime - startTime) / 1000; // Convert ms to seconds
+
+            // 5. Update UI with lag and result
+            updateStateDisplay();
+            let resultString = String(fibResult);
+            resultDisplay.textContent = "..." + resultString.slice(-5);
+
+            // NEW: Visual feedback flash (YELLOW)
+            sphere.material.emissive.setHex(0xffff00); // Bright flash
+            setTimeout(() => {
+                // Return to normal emissive color after a short delay
+                sphere.material.emissive.setHex(currentMode === 'naive' ? 0x330000 : 0x003344);
+            }, 100);
+
+
+            // 6. Trigger a visual bounce (change target height)
+            targetHeight = sphere.position.y === 1 ? 4 : 1; // Toggle height between 1 and 4
+
+            // 7. Schedule the next bounce event
+            nextBounceTime = endTime + BOUNCE_INTERVAL * 1000;
+
+            bounceCounter++;
+        }
+
+        let lastTime = 0;
+        let velocityY = 0;
+
+        function animate(time) {
+            requestAnimationFrame(animate);
+
+            // Delta time calculation for smooth movement
+            const deltaTime = (time - lastTime) / 1000;
+            lastTime = time;
+
+            // --- Game Tick / Lag Trigger ---
+            if (time > nextBounceTime) {
+                // Time for a new bounce event and calculation
+                handleBounceEvent();
+            }
+            // --- End Game Tick ---
+
+            // --- Physics/Movement (Runs regardless of lag event) ---
+
+            // Simple physics: move sphere towards targetHeight using simulated velocity
+            const distanceToTarget = targetHeight - sphere.position.y;
+            velocityY += GRAVITY * deltaTime;
+            sphere.position.y += (velocityY + distanceToTarget * 0.5) * deltaTime * 5; // A mix of velocity and spring-like force
+
+            // Ground collision
+            if (sphere.position.y < 1) {
+                sphere.position.y = 1;
+                velocityY *= -0.7; // Dampened rebound
+            }
+            
+            // Sphere rotation for visual appeal
+            sphere.rotation.y += 0.5 * deltaTime;
+            sphere.rotation.x += 0.3 * deltaTime;
+
+            renderer.render(scene, camera);
+        }
+
+        // --- Initialization ---
+
+        function setupEventListeners() {
+            modeButtons.forEach(btn => {
+                btn.addEventListener('click', () => setMode(btn.dataset.mode));
+            });
+        }
+
+        window.onload = function() {
+            init3D();
+            setupEventListeners();
+            setMode('fast'); // Start in the fast, smooth mode by default
+        }
+
+    </script>
+</body>
+</html>
